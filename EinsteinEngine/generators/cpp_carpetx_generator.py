@@ -984,10 +984,7 @@ class CppCarpetXGenerator(CactusGenerator):
             for loop_idx, eqn_list in enumerate(thorn_fn.eqn_complex.eqn_lists)
         ]
 
-        loop_to_output_region = [
-            self._get_output_region_for_loop(thorn_fn, self.var_names, loop_idx)
-            for loop_idx, _ in enumerate(thorn_fn.eqn_complex.eqn_lists)
-        ]
+        loop_to_output_region = self._get_output_regions_for_loops(thorn_fn, self.var_names)
 
         tile_temp_centerings = self._get_tile_temp_centerings(loop_to_output_centering, thorn_fn)
         tile_temps_by_centering, tile_temps_to_centering, final_loop_centerings = tile_temp_centerings.temps_by_centering, tile_temp_centerings.temps_to_centering, tile_temp_centerings.final_loop_centerings
