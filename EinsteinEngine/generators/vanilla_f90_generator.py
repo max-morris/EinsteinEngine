@@ -236,10 +236,7 @@ class VanillaF90Generator(DslGenerator[VanillaF90Module]):
         grid_temp_allocs: list[F90TopLevelNode] = list()
         grid_temp_deallocs: list[IdExpr] = list()
 
-        loop_to_output_region = [
-            self._get_output_region_for_loop(fn, self.grid_names, loop_idx)
-            for loop_idx, _ in enumerate(fn.eqn_complex.eqn_lists)
-        ]
+        loop_to_output_region = self._get_output_regions_for_loops(fn, self.grid_names)
 
         loops: list[F90TopLevelNode] = list()
         sympy_visitor = self._mk_sympy_visitor(fn.name)
