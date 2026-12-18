@@ -41,7 +41,7 @@ class LoopRegion:
     region: Optional[IntentRegion]  # None if it cannot be inferred because the candidate regions conflict
     writes_grid_vars: bool  # True iff the region was inferred from written grid variables
     from_mixed_reads: bool = False  # True iff Interior was inferred from reads that mix Everywhere and Interior
-    from_tile_temps: bool = False  # True iff the region was limited to the regions of the tile temps that it reads
+    from_tile_temps: bool = False  # True iff the region was intersected with the regions of tile temps read by the loop
 
 
 def covers(outer: IntentRegion, inner: IntentRegion) -> bool:
@@ -62,11 +62,11 @@ def common_region(r1: Optional[IntentRegion], r2: Optional[IntentRegion]) -> Opt
 
 def infer_loop_region(eqn_list: EqnList,
                       is_grid_var: Callable[[Symbol], bool],
-                      tile_temp_regions: Optional[Mapping[Symbol, Optional[IntentRegion]]] = None) -> LoopRegion:
+                      tile_temp_regions: Optional[Mapping[Symbol, IntentRegion]] = None) -> LoopRegion:
     """
-    A loop runs over the common write region of the grid variables it writes. One that writes none runs Everywhere
-    if it reads none, else over the Interior if it applies a stencil with a nonzero offset, else over the read region
-    of the grid variables it reads (Interior for mixed Everywhere and Interior reads).
+    A loop runs over the common write region of the grid variables written by the loop. One that writes none runs
+    Everywhere if it reads none, else over the Interior if it applies a stencil with a nonzero offset, else over the
+    read region of the grid variables read by the loop (Interior for mixed Everywhere and Interior reads).
 
     A tile temp holds valid values only where the loop that writes it runs. `tile_temp_regions` maps each tile temp
     read by the loop to the region of the loop that wrote it. A loop that writes no grid variables runs only where

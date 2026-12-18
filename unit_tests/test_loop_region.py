@@ -22,7 +22,7 @@ Run as a plain script.
 """
 
 import re
-from typing import Callable
+from typing import Any, Callable
 
 from sympy import Expr, Symbol
 
@@ -39,6 +39,11 @@ from EinsteinEngine.intermediate.loop_region import common_region, covers
 # The RHS of the tile temp T in terms of the grid variable u and the coordinate x
 Producer = Callable[[Expr, Symbol], Expr]
 
+# The loops of a function, each a list of (LHS name, RHS) given the declared symbols by name and the coordinate x
+Loops = Callable[[dict[str, Expr], Symbol], list[list[tuple[str, Expr]]]]
+
+NAMES = ["u", "v", "P", "R", "S", "T"]  # u and v are grid variables; the others become tile temps
+
 INTERIOR, EVERYWHERE = IntentRegion.Interior, IntentRegion.Everywhere
 
 
@@ -52,38 +57,42 @@ def reads_coords_only(u: Expr, x: Symbol) -> Expr:
     return rhs
 
 
-def f90_module(producer: Producer) -> VanillaF90Module:
+def three_loops(producer: Producer) -> Loops:
     """Loop 0 writes the tile temp T, loop 1 computes the tile temp S from T alone, and loop 2 writes the grid variable v."""
+    return lambda d, x: [[("T", producer(d["u"], x))], [("S", d["T"] * d["T"] + 2)], [("v", d["S"] * d["u"])]]
+
+
+def add_loops(fn: Any, d: dict[str, Expr], loops: list[list[tuple[str, Expr]]]) -> None:
+    for loop_idx, loop in enumerate(loops):
+        if loop_idx > 0:
+            fn.split_loop()
+        for lhs, rhs in loop:
+            fn.add_eqn(d[lhs], rhs)
+
+
+def f90_module(loops: Loops) -> VanillaF90Module:
     m = VanillaF90Module("loop_regions")
     fn = m.create_function("rhs")
-    u, v, T, S = (m.decl(n, []) for n in ["u", "v", "T", "S"])
+    d: dict[str, Expr] = {n: m.decl(n, []) for n in NAMES}
     x, _, _ = m.mk_coords()
-    fn.add_eqn(T, producer(u, x))
-    fn.split_loop()
-    fn.add_eqn(S, T * T + 2)
-    fn.split_loop()
-    fn.add_eqn(v, S * u)
+    add_loops(fn, d, loops(d, x))
     m.bake()
     return m
 
 
-def f90_regions(producer: Producer) -> list[IntentRegion]:
+def f90_regions(loops: Loops) -> list[IntentRegion]:
     """The region of each loop of the code generated from `f90_module`."""
-    code = F90Visitor().visit(VanillaF90Generator(f90_module(producer)).generate_submodule_code("rhs"))
+    code = F90Visitor().visit(VanillaF90Generator(f90_module(loops)).generate_submodule_code("rhs"))
     return [{"(ngz + 1), (nz - ngz)": INTERIOR, "1, nz": EVERYWHERE}[b] for b in re.findall(r"DO k = (.*?)\s*$", code, re.M)]
 
 
-def cpp_regions(producer: Producer) -> list[IntentRegion]:
-    """The same function as in `f90_module`, generated for CarpetX."""
+def cpp_regions(loops: Loops) -> list[IntentRegion]:
+    """The region of each loop of the same function, generated for CarpetX."""
     gf = ThornDef("TestLoopRegion", "LoopRegion")
-    u, v, T, S = (gf.decl(n, [], centering=Centering.VVV) for n in ["u", "v", "T", "S"])
+    d: dict[str, Expr] = {n: gf.decl(n, [], centering=Centering.VVV) for n in NAMES}
     x, _, _ = gf.mk_coords()
     fn = gf.create_function("rhs", ScheduleBin.Evolve)
-    fn.add_eqn(T, producer(u, x))
-    fn.split_loop()
-    fn.add_eqn(S, T * T + 2)
-    fn.split_loop()
-    fn.add_eqn(v, S * u)
+    add_loops(fn, d, loops(d, x))
     gf.bake()
 
     gen = CppCarpetXGenerator(gf)
@@ -91,21 +100,46 @@ def cpp_regions(producer: Producer) -> list[IntentRegion]:
     return [{"int": INTERIOR, "all": EVERYWHERE}[r] for r in re.findall(r"\bloop_(int|all)_device\b", code)]
 
 
+def regions(loops: Loops) -> list[IntentRegion]:
+    """The region of each loop, which must be the same for both generators."""
+    f90 = f90_regions(loops)
+    assert cpp_regions(loops) == f90
+    return f90
+
+
 def test_tile_temps_from_interior() -> None:
     """Loop 1 reads only tile temps written over the Interior, so it runs over the Interior, not Everywhere."""
-    assert f90_regions(reads_grid_var) == [INTERIOR, INTERIOR, INTERIOR]
-    assert cpp_regions(reads_grid_var) == [INTERIOR, INTERIOR, INTERIOR]
+    assert regions(three_loops(reads_grid_var)) == [INTERIOR, INTERIOR, INTERIOR]
 
 
 def test_tile_temps_from_everywhere() -> None:
     """Loop 1 reads only tile temps written Everywhere, so it still runs Everywhere."""
-    assert f90_regions(reads_coords_only) == [EVERYWHERE, EVERYWHERE, INTERIOR]
-    assert cpp_regions(reads_coords_only) == [EVERYWHERE, EVERYWHERE, INTERIOR]
+    assert regions(three_loops(reads_coords_only)) == [EVERYWHERE, EVERYWHERE, INTERIOR]
+
+
+def test_transitive_chain() -> None:
+    """T is computed over the Interior, so S from T and R from S are too."""
+    assert regions(lambda d, x: [
+        [("T", reads_grid_var(d["u"], x))],
+        [("S", d["T"] * d["T"] + 2)],
+        [("R", d["S"] * d["S"] + 3)],
+        [("v", d["R"] * d["u"])],
+    ]) == [INTERIOR, INTERIOR, INTERIOR, INTERIOR]
+
+
+def test_two_producers() -> None:
+    """S reads T, computed over the Interior, and P, computed Everywhere, so S is computed over the Interior."""
+    assert regions(lambda d, x: [
+        [("T", reads_grid_var(d["u"], x))],
+        [("P", reads_coords_only(d["u"], x))],
+        [("S", d["T"] * d["P"] + 2)],
+        [("v", d["S"] * d["u"])],
+    ]) == [INTERIOR, EVERYWHERE, INTERIOR, INTERIOR]
 
 
 def test_grid_var_writer_wider_than_tile_temp() -> None:
     """A loop that writes grid variables Everywhere must not read a tile temp computed only over the Interior."""
-    m = f90_module(reads_grid_var)
+    m = f90_module(three_loops(reads_grid_var))
     fn = m.functions["rhs"]
     last = fn.eqn_complex.eqn_lists[2]
     for lhs in last.write_decls:
@@ -130,6 +164,8 @@ def test_region_algebra() -> None:
 if __name__ == "__main__":
     test_tile_temps_from_interior()
     test_tile_temps_from_everywhere()
+    test_transitive_chain()
+    test_two_producers()
     test_grid_var_writer_wider_than_tile_temp()
     test_region_algebra()
     print("test_loop_region: all tests passed")

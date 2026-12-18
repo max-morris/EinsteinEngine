@@ -64,8 +64,10 @@ class DslGenerator[F: DslFrontend[Any, Any, Any]](Generator[F], ABC):
                         f"Hint: You can normalize the write regions to Interior by supplying intent_override=IntentOverride.WriteInterior to create_function()."
                     )
                 if inferred.from_tile_temps:
+                    without_temps = infer_loop_region(eqn_list, is_grid_var).region
+                    assert without_temps is not None
                     raise GeneratorException(
-                        f"In {frontend.name}@{loop_idx}: Input tile temps have disjoint regions: {[(str(sym), regions[writer].name) for sym, writer in temp_writers.items()]}"
+                        f"In {frontend.name}@{loop_idx}: The input tile temps and the region {without_temps.name} inferred without them share no points: {[(str(sym), regions[writer].name) for sym, writer in temp_writers.items()]}"
                     )
                 raise GeneratorException(
                     f"In {frontend.name}@{loop_idx}: Input vars have mixed read regions: {list(eqn_list.read_decls.items())}\nSince there are no output vars, the loop region cannot be inferred."
